@@ -21,7 +21,9 @@
 
 // C++ RunTime Header Files
 #include <cstdlib>
+#include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 #include <filesystem>
 

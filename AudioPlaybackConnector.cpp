@@ -4,7 +4,10 @@
 LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
 void SetupFlyout();
 void SetupMenu();
-winrt::fire_and_forget ConnectDevice(DevicePicker, std::wstring_view);
+bool IsCurrentSession(Session const&);
+void CloseSession(Session);
+winrt::fire_and_forget ConnectDevice(DeviceInformation);
+winrt::fire_and_forget RestoreDevice(std::wstring);
 void SetupDevicePicker();
 void SetupSvgIcon();
 void UpdateNotifyIcon();
@@ -31,7 +34,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 
 	g_hInst = hInstance;
 
-	winrt::init_apartment();
+	winrt::init_apartment(winrt::apartment_type::single_threaded);
 
 	bool supported = false;
 	try
@@ -112,21 +115,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	switch (message)
 	{
 	case WM_DESTROY:
-		for (const auto& connection : g_audioPlaybackConnections)
-		{
-			connection.second.second.Close();
-			g_devicePicker.SetDisplayStatus(connection.second.first, {}, DevicePickerDisplayStatusOptions::None);
-		}
+		g_shuttingDown = true;
 		if (g_reconnect)
-		{
 			SaveSettings();
-			g_audioPlaybackConnections.clear();
-		}
-		else
-		{
-			g_audioPlaybackConnections.clear();
+		while (!g_audioPlaybackConnections.empty())
+			CloseSession(g_audioPlaybackConnections.begin()->second);
+		if (!g_reconnect)
 			SaveSettings();
-		}
 		Shell_NotifyIconW(NIM_DELETE, &g_nid);
 		PostQuitMessage(0);
 		break;
@@ -191,11 +186,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 	case WM_CONNECTDEVICE:
 		if (g_reconnect)
 		{
-			for (const auto& i : g_lastDevices)
-			{
-				ConnectDevice(g_devicePicker, i);
-			}
-			g_lastDevices.clear();
+			for (const auto& id : std::vector(g_lastDevices))
+				RestoreDevice(id);
 		}
 		break;
 	default:
@@ -281,10 +273,33 @@ void SetupMenu()
 		g_xamlFlyout.ShowAt(g_xamlCanvas);
 	});
 
+	MenuFlyoutSubItem reconnectItem;
+	reconnectItem.Text(_(L"Reconnect audio"));
+
 	MenuFlyout menu;
+	menu.Items().Append(reconnectItem);
 	menu.Items().Append(settingsItem);
 	menu.Items().Append(exitItem);
-	menu.Opened([](const auto& sender, const auto&) {
+	menu.Opened([reconnectItem](const auto& sender, const auto&) {
+		auto devices = reconnectItem.Items();
+		devices.Clear();
+		for (const auto& entry : g_audioPlaybackConnections)
+		{
+			auto session = entry.second;
+			MenuFlyoutItem item;
+			item.Text(session->device.Name());
+			item.Click([weak = std::weak_ptr(session)](const auto&, const auto&) {
+				auto current = weak.lock();
+				if (current && IsCurrentSession(current))
+				{
+					auto device = current->device;
+					CloseSession(current);
+					ConnectDevice(device);
+				}
+			});
+			devices.Append(item);
+		}
+		reconnectItem.IsEnabled(devices.Size() != 0);
 		auto menuItems = sender.template as<MenuFlyout>().Items();
 		auto itemsCount = menuItems.Size();
 		if (itemsCount > 0)
@@ -300,101 +315,156 @@ void SetupMenu()
 	g_xamlMenu = menu;
 }
 
-winrt::fire_and_forget ConnectDevice(DevicePicker picker, DeviceInformation device)
+void SetDeviceStatus(DeviceInformation const& device, std::wstring_view text, DevicePickerDisplayStatusOptions options)
 {
-	picker.SetDisplayStatus(device, _(L"Connecting"), DevicePickerDisplayStatusOptions::ShowProgress | DevicePickerDisplayStatusOptions::ShowDisconnectButton);
-
-	bool success = false;
-	std::wstring errorMessage;
-
 	try
 	{
-		auto connection = AudioPlaybackConnection::TryCreateFromId(device.Id());
-		if (connection)
+		g_devicePicker.SetDisplayStatus(device, winrt::hstring(text), options);
+	}
+	CATCH_LOG();
+}
+
+bool IsCurrentSession(Session const& session)
+{
+	auto it = g_audioPlaybackConnections.find(session->id);
+	return it != g_audioPlaybackConnections.end() && it->second == session;
+}
+
+void CloseSession(Session session)
+{
+	if (!IsCurrentSession(session))
+		return;
+
+	g_audioPlaybackConnections.erase(session->id);
+	session->stateChanged.revoke();
+	SetDeviceStatus(session->device, {}, DevicePickerDisplayStatusOptions::None);
+	if (session->connection)
+	{
+		try
 		{
-			g_audioPlaybackConnections.emplace(device.Id(), std::pair(device, connection));
+			session->connection.Close();
+		}
+		CATCH_LOG();
+	}
+}
 
-			connection.StateChanged([](const auto& sender, const auto&) {
-				if (sender.State() == AudioPlaybackConnectionState::Closed)
-				{
-					auto it = g_audioPlaybackConnections.find(std::wstring(sender.DeviceId()));
-					if (it != g_audioPlaybackConnections.end())
-					{
-						g_devicePicker.SetDisplayStatus(it->second.first, {}, DevicePickerDisplayStatusOptions::None);
-						g_audioPlaybackConnections.erase(it);
-					}
-					sender.Close();
-				}
-			});
+winrt::fire_and_forget OnConnectionStateChanged(winrt::apartment_context ui, std::weak_ptr<PlaybackSession> weak)
+{
+	try
+	{
+		co_await ui;
+		auto session = weak.lock();
+		if (session && IsCurrentSession(session) && session->opened &&
+			session->connection.State() == AudioPlaybackConnectionState::Closed)
+		{
+			CloseSession(session);
+		}
+	}
+	CATCH_LOG();
+}
 
-			co_await connection.StartAsync();
-			auto result = co_await connection.OpenAsync();
+winrt::fire_and_forget ConnectDevice(DeviceInformation device)
+{
+	if (!device || g_shuttingDown)
+		co_return;
+
+	Session session;
+	std::wstring error = _(L"Unknown error");
+	try
+	{
+		session = std::make_shared<PlaybackSession>(PlaybackSession{ std::wstring(device.Id()), device });
+		std::erase(g_lastDevices, session->id);
+		if (!g_audioPlaybackConnections.emplace(session->id, session).second)
+			co_return;
+
+		SetDeviceStatus(device, _(L"Connecting"), DevicePickerDisplayStatusOptions::ShowProgress | DevicePickerDisplayStatusOptions::ShowDisconnectButton);
+		session->connection = AudioPlaybackConnection::TryCreateFromId(session->id);
+		if (session->connection)
+		{
+			session->stateChanged = session->connection.StateChanged(winrt::auto_revoke,
+				[ui = winrt::apartment_context(), weak = std::weak_ptr(session)](auto const&, auto const&) {
+					OnConnectionStateChanged(ui, weak);
+				});
+
+			co_await session->connection.StartAsync();
+			if (!IsCurrentSession(session))
+				co_return;
+			auto result = co_await session->connection.OpenAsync();
+			if (!IsCurrentSession(session))
+				co_return;
 
 			switch (result.Status())
 			{
 			case AudioPlaybackConnectionOpenResultStatus::Success:
-				success = true;
+				if (session->connection.State() == AudioPlaybackConnectionState::Opened)
+				{
+					session->opened = true;
+					SetDeviceStatus(device, _(L"Connected"), DevicePickerDisplayStatusOptions::ShowDisconnectButton);
+					co_return;
+				}
+				error = _(L"Audio connection closed while opening");
 				break;
 			case AudioPlaybackConnectionOpenResultStatus::RequestTimedOut:
-				success = false;
-				errorMessage = _(L"The request timed out");
+				error = _(L"The request timed out");
 				break;
 			case AudioPlaybackConnectionOpenResultStatus::DeniedBySystem:
-				success = false;
-				errorMessage = _(L"The operation was denied by the system");
+				error = _(L"The operation was denied by the system");
 				break;
 			case AudioPlaybackConnectionOpenResultStatus::UnknownFailure:
-				success = false;
-				winrt::throw_hresult(result.ExtendedError());
+				winrt::check_hresult(result.ExtendedError());
 				break;
 			}
-		}
-		else
-		{
-			success = false;
-			errorMessage = _(L"Unknown error");
 		}
 	}
 	catch (winrt::hresult_error const& ex)
 	{
-		success = false;
-		errorMessage.resize(64);
-		while (1)
-		{
-			auto result = swprintf(errorMessage.data(), errorMessage.size(), L"%s (0x%08X)", ex.message().c_str(), static_cast<uint32_t>(ex.code()));
-			if (result < 0)
-			{
-				errorMessage.resize(errorMessage.size() * 2);
-			}
-			else
-			{
-				errorMessage.resize(result);
-				break;
-			}
-		}
+		wchar_t code[16];
+		swprintf_s(code, L" (0x%08X)", static_cast<uint32_t>(ex.code()));
+		error = std::wstring(ex.message()) + code;
 		LOG_CAUGHT_EXCEPTION();
 	}
 
-	if (success)
+	if (!session || IsCurrentSession(session))
 	{
-		picker.SetDisplayStatus(device, _(L"Connected"), DevicePickerDisplayStatusOptions::ShowDisconnectButton);
-	}
-	else
-	{
-		auto it = g_audioPlaybackConnections.find(std::wstring(device.Id()));
-		if (it != g_audioPlaybackConnections.end())
-		{
-			it->second.second.Close();
-			g_audioPlaybackConnections.erase(it);
-		}
-		picker.SetDisplayStatus(device, errorMessage, DevicePickerDisplayStatusOptions::ShowRetryButton);
+		if (session)
+			CloseSession(session);
+		SetDeviceStatus(device, error, DevicePickerDisplayStatusOptions::ShowRetryButton);
 	}
 }
 
-winrt::fire_and_forget ConnectDevice(DevicePicker picker, std::wstring_view deviceId)
+winrt::fire_and_forget RestoreDevice(std::wstring id)
 {
-	auto device = co_await DeviceInformation::CreateFromIdAsync(deviceId);
-	ConnectDevice(picker, device);
+	try
+	{
+		auto device = co_await DeviceInformation::CreateFromIdAsync(id);
+		if (std::erase(g_lastDevices, id) && device && !g_shuttingDown)
+			ConnectDevice(device);
+	}
+	CATCH_LOG();
+}
+
+winrt::fire_and_forget OnPickerSelection(winrt::apartment_context ui, DeviceInformation device, bool disconnect)
+{
+	try
+	{
+		co_await ui;
+		if (!device || g_shuttingDown)
+			co_return;
+
+		if (disconnect)
+		{
+			std::wstring id(device.Id());
+			std::erase(g_lastDevices, id);
+			auto it = g_audioPlaybackConnections.find(id);
+			if (it != g_audioPlaybackConnections.end())
+				CloseSession(it->second);
+			else
+				SetDeviceStatus(device, {}, DevicePickerDisplayStatusOptions::None);
+		}
+		else
+			ConnectDevice(device);
+	}
+	CATCH_LOG();
 }
 
 void SetupDevicePicker()
@@ -406,18 +476,12 @@ void SetupDevicePicker()
 	g_devicePicker.DevicePickerDismissed([](const auto&, const auto&) {
 		SetWindowPos(g_hWnd, nullptr, 0, 0, 0, 0, SWP_NOZORDER | SWP_HIDEWINDOW);
 	});
-	g_devicePicker.DeviceSelected([](const auto& sender, const auto& args) {
-		ConnectDevice(sender, args.SelectedDevice());
+	winrt::apartment_context ui;
+	g_devicePicker.DeviceSelected([ui](const auto&, const auto& args) {
+		OnPickerSelection(ui, args.SelectedDevice(), false);
 	});
-	g_devicePicker.DisconnectButtonClicked([](const auto& sender, const auto& args) {
-		auto device = args.Device();
-		auto it = g_audioPlaybackConnections.find(std::wstring(device.Id()));
-		if (it != g_audioPlaybackConnections.end())
-		{
-			it->second.second.Close();
-			g_audioPlaybackConnections.erase(it);
-		}
-		sender.SetDisplayStatus(device, {}, DevicePickerDisplayStatusOptions::None);
+	g_devicePicker.DisconnectButtonClicked([ui](const auto&, const auto& args) {
+		OnPickerSelection(ui, args.Device(), true);
 	});
 }
 

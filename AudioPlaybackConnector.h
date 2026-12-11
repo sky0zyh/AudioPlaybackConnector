@@ -22,7 +22,18 @@ Flyout g_xamlFlyout = nullptr;
 MenuFlyout g_xamlMenu = nullptr;
 FocusState g_menuFocusState = FocusState::Unfocused;
 DevicePicker g_devicePicker = nullptr;
-std::unordered_map<std::wstring, std::pair<DeviceInformation, AudioPlaybackConnection>> g_audioPlaybackConnections;
+struct PlaybackSession
+{
+	std::wstring id;
+	DeviceInformation device;
+	AudioPlaybackConnection connection{ nullptr };
+	AudioPlaybackConnection::StateChanged_revoker stateChanged{};
+	bool opened = false;
+};
+
+using Session = std::shared_ptr<PlaybackSession>;
+std::unordered_map<std::wstring, Session> g_audioPlaybackConnections;
+bool g_shuttingDown = false;
 HICON g_hIconLight = nullptr;
 HICON g_hIconDark = nullptr;
 NOTIFYICONDATAW g_nid = {
