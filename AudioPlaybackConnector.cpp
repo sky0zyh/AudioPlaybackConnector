@@ -18,6 +18,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 	UNREFERENCED_PARAMETER(lpCmdLine);
 	UNREFERENCED_PARAMETER(nCmdShow);
 
+	// Keep one tray host per Windows session, including simultaneous launches.
+	wil::unique_handle instanceMutex(CreateMutexExW(nullptr, L"Local\\AudioPlaybackConnector.Instance", 0, SYNCHRONIZE));
+	const DWORD mutexError = GetLastError();
+	if (!instanceMutex)
+	{
+		LOG_WIN32(mutexError);
+		return EXIT_FAILURE;
+	}
+	if (mutexError == ERROR_ALREADY_EXISTS)
+		return EXIT_SUCCESS;
+
 	g_hInst = hInstance;
 
 	winrt::init_apartment();
