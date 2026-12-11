@@ -50,8 +50,10 @@ winrt::fire_and_forget ShowPlaybackStatus()
 		try
 		{
 			report += L"\r\n" + std::wstring(session->device.Name()) + L" - ";
-			if (!session->opened)
+			if (session->phase == PlaybackPhase::Opening)
 				report += L"Opening";
+			else if (session->phase == PlaybackPhase::WaitingForDevice)
+				report += L"Open request accepted, waiting for device";
 			else
 				report += session->connection.State() == AudioPlaybackConnectionState::Opened ? L"Open" : L"Closed";
 		}

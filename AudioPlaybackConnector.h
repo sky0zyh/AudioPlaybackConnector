@@ -22,13 +22,15 @@ Flyout g_xamlFlyout = nullptr;
 MenuFlyout g_xamlMenu = nullptr;
 FocusState g_menuFocusState = FocusState::Unfocused;
 DevicePicker g_devicePicker = nullptr;
+enum class PlaybackPhase { Opening, WaitingForDevice, Opened };
+
 struct PlaybackSession
 {
 	std::wstring id;
 	DeviceInformation device;
 	AudioPlaybackConnection connection{ nullptr };
 	AudioPlaybackConnection::StateChanged_revoker stateChanged{};
-	bool opened = false;
+	PlaybackPhase phase = PlaybackPhase::Opening;
 };
 
 using Session = std::shared_ptr<PlaybackSession>;

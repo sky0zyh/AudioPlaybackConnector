@@ -355,17 +355,37 @@ void CloseSession(Session session)
 		SetDeviceStatus(session->device, {}, DevicePickerDisplayStatusOptions::None);
 }
 
+void UpdatePlaybackState(Session const& session)
+{
+	auto state = session->connection.State();
+	if (state == AudioPlaybackConnectionState::Opened)
+	{
+		if (session->phase != PlaybackPhase::Opened)
+		{
+			session->phase = PlaybackPhase::Opened;
+			SetDeviceStatus(session->device, _(L"Connected"), DevicePickerDisplayStatusOptions::ShowDisconnectButton);
+		}
+	}
+	else if (session->phase == PlaybackPhase::Opened)
+	{
+		CloseSession(session);
+	}
+	else if (session->phase == PlaybackPhase::Opening)
+	{
+		// OpenAsync can succeed before Windows reports the first Opened state.
+		session->phase = PlaybackPhase::WaitingForDevice;
+		SetDeviceStatus(session->device, _(L"Waiting for device to open audio"), DevicePickerDisplayStatusOptions::ShowDisconnectButton);
+	}
+}
+
 winrt::fire_and_forget OnConnectionStateChanged(winrt::apartment_context ui, std::weak_ptr<PlaybackSession> weak)
 {
 	try
 	{
 		co_await ui;
 		auto session = weak.lock();
-		if (session && IsCurrentSession(session) && session->opened &&
-			session->connection.State() == AudioPlaybackConnectionState::Closed)
-		{
-			CloseSession(session);
-		}
+		if (session && IsCurrentSession(session) && session->phase != PlaybackPhase::Opening)
+			UpdatePlaybackState(session);
 	}
 	CATCH_LOG();
 }
@@ -403,14 +423,8 @@ winrt::fire_and_forget ConnectDevice(DeviceInformation device)
 			switch (result.Status())
 			{
 			case AudioPlaybackConnectionOpenResultStatus::Success:
-				if (session->connection.State() == AudioPlaybackConnectionState::Opened)
-				{
-					session->opened = true;
-					SetDeviceStatus(device, _(L"Connected"), DevicePickerDisplayStatusOptions::ShowDisconnectButton);
-					co_return;
-				}
-				error = _(L"Audio connection closed while opening");
-				break;
+				UpdatePlaybackState(session);
+				co_return;
 			case AudioPlaybackConnectionOpenResultStatus::RequestTimedOut:
 				error = _(L"The request timed out");
 				break;
