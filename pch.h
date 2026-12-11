@@ -17,6 +17,9 @@
 #include <shellapi.h>
 #include <shobjidl_core.h>
 #include <d2d1_3.h>
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
+#include <functiondiscoverykeys_devpkey.h>
 #include <shlwapi.h>
 
 // C++ RunTime Header Files

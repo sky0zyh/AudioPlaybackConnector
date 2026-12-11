@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "AudioPlaybackConnector.h"
+#include "PlaybackDiagnostics.hpp"
 
 LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
 void SetupFlyout();
@@ -276,8 +277,13 @@ void SetupMenu()
 	MenuFlyoutSubItem reconnectItem;
 	reconnectItem.Text(_(L"Reconnect audio"));
 
+	MenuFlyoutItem statusItem;
+	statusItem.Text(_(L"Audio status"));
+	statusItem.Click([](const auto&, const auto&) { ShowPlaybackStatus(); });
+
 	MenuFlyout menu;
 	menu.Items().Append(reconnectItem);
+	menu.Items().Append(statusItem);
 	menu.Items().Append(settingsItem);
 	menu.Items().Append(exitItem);
 	menu.Opened([reconnectItem](const auto& sender, const auto&) {
@@ -337,15 +343,16 @@ void CloseSession(Session session)
 
 	g_audioPlaybackConnections.erase(session->id);
 	session->stateChanged.revoke();
-	SetDeviceStatus(session->device, {}, DevicePickerDisplayStatusOptions::None);
-	if (session->connection)
+	if (auto connection = std::exchange(session->connection, nullptr))
 	{
 		try
 		{
-			session->connection.Close();
+			connection.Close();
 		}
 		CATCH_LOG();
 	}
+	if (!g_audioPlaybackConnections.contains(session->id))
+		SetDeviceStatus(session->device, {}, DevicePickerDisplayStatusOptions::None);
 }
 
 winrt::fire_and_forget OnConnectionStateChanged(winrt::apartment_context ui, std::weak_ptr<PlaybackSession> weak)
@@ -428,7 +435,8 @@ winrt::fire_and_forget ConnectDevice(DeviceInformation device)
 	{
 		if (session)
 			CloseSession(session);
-		SetDeviceStatus(device, error, DevicePickerDisplayStatusOptions::ShowRetryButton);
+		if (!session || !g_audioPlaybackConnections.contains(session->id))
+			SetDeviceStatus(device, error, DevicePickerDisplayStatusOptions::ShowRetryButton);
 	}
 }
 
