@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "AudioPlaybackConnector.h"
 #include "PlaybackDiagnostics.hpp"
+#include "BluetoothRecovery.hpp"
 
 LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
 void SetupFlyout();
@@ -9,6 +10,7 @@ bool IsCurrentSession(Session const&);
 void CloseSession(Session);
 winrt::fire_and_forget ConnectDevice(DeviceInformation);
 winrt::fire_and_forget RestoreDevice(std::wstring);
+winrt::fire_and_forget RestartBluetoothAndReconnect();
 void SetupDevicePicker();
 void SetupSvgIcon();
 void UpdateNotifyIcon();
@@ -115,6 +117,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	switch (message)
 	{
+	case WM_CLOSE:
+		if (g_restartingBluetooth)
+		{
+			g_exitAfterBluetoothRestart = true;
+			break;
+		}
+		return DefWindowProcW(hWnd, message, wParam, lParam);
+	case WM_RESTARTBLUETOOTH:
+		RestartBluetoothAndReconnect();
+		break;
 	case WM_DESTROY:
 		g_shuttingDown = true;
 		if (g_reconnect)
@@ -138,6 +150,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 		case NIN_SELECT:
 		case NIN_KEYSELECT:
 		{
+			if (g_restartingBluetooth)
+				break;
 			using namespace winrt::Windows::UI::Popups;
 
 			RECT iconRect;
@@ -281,12 +295,17 @@ void SetupMenu()
 	statusItem.Text(_(L"Audio status"));
 	statusItem.Click([](const auto&, const auto&) { ShowPlaybackStatus(); });
 
+	MenuFlyoutItem restartItem;
+	restartItem.Text(_(L"Restart Bluetooth and reconnect..."));
+	restartItem.Click([](const auto&, const auto&) { PostMessageW(g_hWnd, WM_RESTARTBLUETOOTH, 0, 0); });
+
 	MenuFlyout menu;
 	menu.Items().Append(reconnectItem);
+	menu.Items().Append(restartItem);
 	menu.Items().Append(statusItem);
 	menu.Items().Append(settingsItem);
 	menu.Items().Append(exitItem);
-	menu.Opened([reconnectItem](const auto& sender, const auto&) {
+	menu.Opened([reconnectItem, restartItem](const auto& sender, const auto&) {
 		auto devices = reconnectItem.Items();
 		devices.Clear();
 		for (const auto& entry : g_audioPlaybackConnections)
@@ -296,7 +315,7 @@ void SetupMenu()
 			item.Text(session->device.Name());
 			item.Click([weak = std::weak_ptr(session)](const auto&, const auto&) {
 				auto current = weak.lock();
-				if (current && IsCurrentSession(current))
+				if (!g_restartingBluetooth && current && IsCurrentSession(current))
 				{
 					auto device = current->device;
 					CloseSession(current);
@@ -305,7 +324,9 @@ void SetupMenu()
 			});
 			devices.Append(item);
 		}
-		reconnectItem.IsEnabled(devices.Size() != 0);
+		reconnectItem.IsEnabled(!g_restartingBluetooth && devices.Size() != 0);
+		restartItem.Text(g_restartingBluetooth ? _(L"Restarting Bluetooth...") : _(L"Restart Bluetooth and reconnect..."));
+		restartItem.IsEnabled(!g_restartingBluetooth && devices.Size() != 0);
 		auto menuItems = sender.template as<MenuFlyout>().Items();
 		auto itemsCount = menuItems.Size();
 		if (itemsCount > 0)
@@ -459,10 +480,78 @@ winrt::fire_and_forget RestoreDevice(std::wstring id)
 	try
 	{
 		auto device = co_await DeviceInformation::CreateFromIdAsync(id);
-		if (std::erase(g_lastDevices, id) && device && !g_shuttingDown)
+		if (!g_restartingBluetooth && std::erase(g_lastDevices, id) && device && !g_shuttingDown)
 			ConnectDevice(device);
 	}
 	CATCH_LOG();
+}
+
+winrt::fire_and_forget RestartBluetoothAndReconnect()
+{
+	if (g_shuttingDown || g_restartingBluetooth || g_audioPlaybackConnections.empty())
+		co_return;
+
+	g_restartingBluetooth = true;
+	auto finish = wil::scope_exit([] {
+		g_restartingBluetooth = false;
+		if (g_exitAfterBluetoothRestart)
+			PostMessageW(g_hWnd, WM_CLOSE, 0, 0);
+		else
+		{
+			g_bluetoothRestartTargets.clear();
+			if (g_reconnect && !g_lastDevices.empty())
+				PostMessageW(g_hWnd, WM_CONNECTDEVICE, 0, 0);
+		}
+	});
+	if (MessageBoxW(g_hWnd,
+		_(L"This briefly disconnects all Bluetooth devices on this PC. Turn Bluetooth off and back on, then reconnect the current audio sources?"),
+		_(L"Restart Bluetooth and reconnect?"), MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
+		co_return;
+
+	std::wstring error;
+	winrt::Windows::Devices::Radios::Radio radio{ nullptr };
+	try
+	{
+		radio = co_await BluetoothRecovery::FindActiveRadio();
+		if (g_exitAfterBluetoothRestart || g_shuttingDown || g_audioPlaybackConnections.empty())
+			co_return;
+		for (auto const& entry : g_audioPlaybackConnections)
+			g_bluetoothRestartTargets.push_back(entry.first);
+		while (!g_audioPlaybackConnections.empty())
+			CloseSession(g_audioPlaybackConnections.begin()->second);
+		co_await BluetoothRecovery::RestartRadio(radio);
+	}
+	catch (winrt::hresult_error const& ex)
+	{
+		error = ex.message();
+	}
+
+	// Even if Windows refused the Off request, restore sessions that we already released.
+	try
+	{
+		if (!g_bluetoothRestartTargets.empty() && !g_exitAfterBluetoothRestart && !g_shuttingDown &&
+			radio.State() == winrt::Windows::Devices::Radios::RadioState::On)
+		{
+			auto sources = co_await BluetoothRecovery::WaitForSources(g_bluetoothRestartTargets);
+			if (g_exitAfterBluetoothRestart || g_shuttingDown)
+				co_return;
+			auto pending = g_bluetoothRestartTargets;
+			for (auto const& source : sources)
+			{
+				if (std::erase(pending, std::wstring(source.Id())))
+					ConnectDevice(source);
+			}
+			if (!pending.empty())
+				error += _(L"\nSome audio sources have not returned. Select them in the device picker when available.");
+		}
+	}
+	catch (winrt::hresult_error const& ex)
+	{
+		error += L"\n";
+		error += ex.message();
+	}
+	if (!error.empty() && !g_shuttingDown && !g_exitAfterBluetoothRestart)
+		MessageBoxW(g_hWnd, error.c_str(), _(L"Bluetooth recovery"), MB_OK | MB_ICONWARNING);
 }
 
 winrt::fire_and_forget OnPickerSelection(winrt::apartment_context ui, DeviceInformation device, bool disconnect)
@@ -470,7 +559,7 @@ winrt::fire_and_forget OnPickerSelection(winrt::apartment_context ui, DeviceInfo
 	try
 	{
 		co_await ui;
-		if (!device || g_shuttingDown)
+		if (!device || g_shuttingDown || g_restartingBluetooth)
 			co_return;
 
 		if (disconnect)

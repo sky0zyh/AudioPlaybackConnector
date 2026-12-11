@@ -22,6 +22,8 @@ Keep a track playing on the phone and pause other sound on the PC. Right-click t
 
 Choose **Reconnect audio** and select the phone to close its playback session and request a new one. If the phone is missing from that menu, left-click the tray icon and select it in the device picker. Check whether the same track becomes audible. If it stays silent, note the time, the before/after status and whether locally played audio can be heard on the same PC output.
 
+If the phone keeps playing and reopening its session does not restore sound, choose **Restart Bluetooth and reconnect...**. Confirming briefly disconnects all Bluetooth devices on the PC, including keyboards, mice and headsets. The app turns Bluetooth off and back on, waits for the previous audio sources to reappear, then requests their connections again. Listen for the track on the PC to check whether playback has recovered.
+
 ## Build on Windows
 
 Install Visual Studio Build Tools with Desktop development with C++ and a Windows SDK that includes `AudioPlaybackConnection` (10.0.19041 or newer). Run the following command in a Developer PowerShell opened in this repository.

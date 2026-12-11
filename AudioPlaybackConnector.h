@@ -13,6 +13,7 @@ namespace fs = std::filesystem;
 
 constexpr UINT WM_NOTIFYICON = WM_APP + 1;
 constexpr UINT WM_CONNECTDEVICE = WM_APP + 2;
+constexpr UINT WM_RESTARTBLUETOOTH = WM_APP + 3;
 
 HINSTANCE g_hInst;
 HWND g_hWnd;
@@ -36,6 +37,9 @@ struct PlaybackSession
 using Session = std::shared_ptr<PlaybackSession>;
 std::unordered_map<std::wstring, Session> g_audioPlaybackConnections;
 bool g_shuttingDown = false;
+bool g_restartingBluetooth = false;
+bool g_exitAfterBluetoothRestart = false;
+std::vector<std::wstring> g_bluetoothRestartTargets;
 HICON g_hIconLight = nullptr;
 HICON g_hIconDark = nullptr;
 NOTIFYICONDATAW g_nid = {

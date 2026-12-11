@@ -57,6 +57,13 @@ void SaveSettings()
 		{
 			lastDevices.Append(JsonValue::CreateStringValue(i.first));
 		}
+		// A deferred exit can occur while the radio is back on but the phones are still returning.
+		if (g_reconnect && g_exitAfterBluetoothRestart)
+		{
+			for (const auto& id : g_bluetoothRestartTargets)
+				if (!g_audioPlaybackConnections.contains(id))
+					lastDevices.Append(JsonValue::CreateStringValue(id));
+		}
 		jsonObj.Insert(L"lastDevices", lastDevices);
 
 		wil::unique_hfile hFile(CreateFileW((GetModuleFsPath(g_hInst).remove_filename() / CONFIG_NAME).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
