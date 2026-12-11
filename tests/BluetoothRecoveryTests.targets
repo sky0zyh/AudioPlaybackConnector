@@ -1,0 +1,20 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" DefaultTargets="RunBluetoothRecoveryTests">
+  <!-- Run with msbuild tests/BluetoothRecoveryTests.targets after restoring the solution packages. -->
+  <ItemGroup>
+    <ClCompile Remove="AudioPlaybackConnector.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)BluetoothRecoveryTests.cpp">
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemGroup>
+  <ItemDefinitionGroup>
+    <Link><SubSystem>Console</SubSystem></Link>
+  </ItemDefinitionGroup>
+  <Target Name="RunBluetoothRecoveryTests">
+    <PropertyGroup>
+      <TestBuildDir>$(MSBuildThisFileDirectory)..\x64\BluetoothRecoveryTests</TestBuildDir>
+    </PropertyGroup>
+    <MSBuild Projects="$(MSBuildThisFileDirectory)..\AudioPlaybackConnector.vcxproj" Targets="Build"
+             Properties="Configuration=Release;Platform=x64;ForceImportBeforeCppTargets=$(MSBuildThisFileFullPath);IntDir=$(TestBuildDir)\obj\;OutDir=$(TestBuildDir)\bin\;TargetName=BluetoothRecoveryTests" />
+    <Exec Command="&quot;$(TestBuildDir)\bin\BluetoothRecoveryTests.exe&quot;" />
+  </Target>
+</Project>
