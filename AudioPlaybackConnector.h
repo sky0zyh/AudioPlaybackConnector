@@ -1,6 +1,7 @@
 #pragma once
 
 #include "resource.h"
+#include "AudioRepair.hpp"
 
 using namespace winrt::Windows::Data::Json;
 using namespace winrt::Windows::Devices::Enumeration;
@@ -13,6 +14,8 @@ namespace fs = std::filesystem;
 
 constexpr UINT WM_NOTIFYICON = WM_APP + 1;
 constexpr UINT WM_CONNECTDEVICE = WM_APP + 2;
+constexpr UINT WM_RESTARTBLUETOOTH = WM_APP + 3;
+constexpr UINT WM_AUDIOREPAIR = WM_APP + 4;
 
 HINSTANCE g_hInst;
 HWND g_hWnd;
@@ -22,7 +25,24 @@ Flyout g_xamlFlyout = nullptr;
 MenuFlyout g_xamlMenu = nullptr;
 FocusState g_menuFocusState = FocusState::Unfocused;
 DevicePicker g_devicePicker = nullptr;
-std::unordered_map<std::wstring, std::pair<DeviceInformation, AudioPlaybackConnection>> g_audioPlaybackConnections;
+enum class PlaybackPhase { Opening, WaitingForDevice, Opened };
+
+struct PlaybackSession
+{
+	std::wstring id;
+	DeviceInformation device;
+	AudioPlaybackConnection connection{ nullptr };
+	AudioPlaybackConnection::StateChanged_revoker stateChanged{};
+	PlaybackPhase phase = PlaybackPhase::Opening;
+	std::unique_ptr<AudioRepair::Monitor> repair;
+};
+
+using Session = std::shared_ptr<PlaybackSession>;
+std::unordered_map<std::wstring, Session> g_audioPlaybackConnections;
+bool g_shuttingDown = false;
+bool g_restartingBluetooth = false;
+bool g_exitAfterBluetoothRestart = false;
+std::vector<std::wstring> g_bluetoothRestartTargets;
 HICON g_hIconLight = nullptr;
 HICON g_hIconDark = nullptr;
 NOTIFYICONDATAW g_nid = {
@@ -36,6 +56,7 @@ NOTIFYICONIDENTIFIER g_niid = {
 };
 UINT WM_TASKBAR_CREATED = 0;
 bool g_reconnect = false;
+bool g_autoRepair = true;
 std::vector<std::wstring> g_lastDevices;
 
 #include "Util.hpp"

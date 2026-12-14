@@ -17,11 +17,16 @@
 #include <shellapi.h>
 #include <shobjidl_core.h>
 #include <d2d1_3.h>
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
+#include <functiondiscoverykeys_devpkey.h>
 #include <shlwapi.h>
 
 // C++ RunTime Header Files
 #include <cstdlib>
+#include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 #include <filesystem>
 
@@ -41,6 +46,7 @@
 #include <winrt/base.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Devices.Enumeration.h>
+#include <winrt/Windows.Devices.Radios.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.Metadata.h>
 #include <winrt/Windows.Media.Audio.h>

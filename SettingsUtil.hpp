@@ -6,6 +6,7 @@ constexpr auto BUFFER_SIZE = 4096;
 void DefaultSettings()
 {
 	g_reconnect = false;
+	g_autoRepair = true;
 	g_lastDevices.clear();
 }
 
@@ -32,6 +33,7 @@ void LoadSettings()
 
 		std::wstring utf16 = Utf8ToUtf16(string);
 		auto jsonObj = JsonObject::Parse(utf16);
+		g_autoRepair = jsonObj.GetNamedBoolean(L"autoRepair", true);
 		g_reconnect = jsonObj.Lookup(L"reconnect").GetBoolean();
 
 		auto lastDevices = jsonObj.Lookup(L"lastDevices").GetArray();
@@ -50,12 +52,20 @@ void SaveSettings()
 	try
 	{
 		JsonObject jsonObj;
+		jsonObj.Insert(L"autoRepair", JsonValue::CreateBooleanValue(g_autoRepair));
 		jsonObj.Insert(L"reconnect", JsonValue::CreateBooleanValue(g_reconnect));
 
 		JsonArray lastDevices;
 		for (const auto& i : g_audioPlaybackConnections)
 		{
 			lastDevices.Append(JsonValue::CreateStringValue(i.first));
+		}
+		// A deferred exit can occur while the radio is back on but the phones are still returning.
+		if (g_reconnect && g_exitAfterBluetoothRestart)
+		{
+			for (const auto& id : g_bluetoothRestartTargets)
+				if (!g_audioPlaybackConnections.contains(id))
+					lastDevices.Append(JsonValue::CreateStringValue(id));
 		}
 		jsonObj.Insert(L"lastDevices", lastDevices);
 
