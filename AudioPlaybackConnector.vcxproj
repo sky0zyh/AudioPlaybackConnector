@@ -332,6 +332,7 @@
     <ClInclude Include="SettingsUtil.hpp" />
     <ClInclude Include="PlaybackDiagnostics.hpp" />
     <ClInclude Include="BluetoothRecovery.hpp" />
+    <ClInclude Include="AudioRepair.hpp" />
     <ClInclude Include="targetver.h" />
     <ClInclude Include="Util.hpp" />
   </ItemGroup>

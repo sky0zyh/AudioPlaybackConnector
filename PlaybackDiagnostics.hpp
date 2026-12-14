@@ -45,6 +45,7 @@ winrt::fire_and_forget ShowPlaybackStatus()
 	sampling = true;
 	winrt::apartment_context ui;
 	std::wstring report = L"Playback sessions: " + std::to_wstring(g_audioPlaybackConnections.size());
+	report += g_autoRepair ? L"\r\nAuto-repair: on" : L"\r\nAuto-repair: off";
 	for (const auto& [id, session] : g_audioPlaybackConnections)
 	{
 		try
@@ -56,6 +57,8 @@ winrt::fire_and_forget ShowPlaybackStatus()
 				report += L"Open request accepted, waiting for device";
 			else
 				report += session->connection.State() == AudioPlaybackConnectionState::Opened ? L"Open" : L"Closed";
+			if (session->repair && session->repair->last() != AudioRepair::Result::None)
+				report += std::wstring(L"\r\nLast audio check: ") + AudioRepair::describe(session->repair->last());
 		}
 		catch (winrt::hresult_error const& error)
 		{

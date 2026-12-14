@@ -36,6 +36,9 @@
     <ClInclude Include="BluetoothRecovery.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="AudioRepair.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="Util.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>

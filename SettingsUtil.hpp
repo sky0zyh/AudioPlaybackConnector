@@ -6,6 +6,7 @@ constexpr auto BUFFER_SIZE = 4096;
 void DefaultSettings()
 {
 	g_reconnect = false;
+	g_autoRepair = true;
 	g_lastDevices.clear();
 }
 
@@ -32,6 +33,7 @@ void LoadSettings()
 
 		std::wstring utf16 = Utf8ToUtf16(string);
 		auto jsonObj = JsonObject::Parse(utf16);
+		g_autoRepair = jsonObj.GetNamedBoolean(L"autoRepair", true);
 		g_reconnect = jsonObj.Lookup(L"reconnect").GetBoolean();
 
 		auto lastDevices = jsonObj.Lookup(L"lastDevices").GetArray();
@@ -50,6 +52,7 @@ void SaveSettings()
 	try
 	{
 		JsonObject jsonObj;
+		jsonObj.Insert(L"autoRepair", JsonValue::CreateBooleanValue(g_autoRepair));
 		jsonObj.Insert(L"reconnect", JsonValue::CreateBooleanValue(g_reconnect));
 
 		JsonArray lastDevices;

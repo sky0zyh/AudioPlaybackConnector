@@ -124,6 +124,18 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 			break;
 		}
 		return DefWindowProcW(hWnd, message, wParam, lParam);
+	case WM_AUDIOREPAIR:
+	{
+		std::wstring report;
+		for (const auto& [id, session] : g_audioPlaybackConnections)
+		{
+			if (session->repair && session->repair->takeNotification())
+				report += std::wstring(session->device.Name()) + L"\r\n" + AudioRepair::describe(session->repair->last()) + L"\r\n";
+		}
+		if (!report.empty() && !g_shuttingDown)
+			MessageBoxW(hWnd, report.c_str(), _(L"Repair silent audio"), MB_OK);
+		break;
+	}
 	case WM_RESTARTBLUETOOTH:
 		RestartBluetoothAndReconnect();
 		break;
@@ -288,6 +300,19 @@ void SetupMenu()
 		g_xamlFlyout.ShowAt(g_xamlCanvas);
 	});
 
+	MenuFlyoutSubItem repairItem;
+	repairItem.Text(_(L"Repair silent audio"));
+
+	ToggleMenuFlyoutItem autoRepair;
+	autoRepair.Text(_(L"Auto-repair silent audio"));
+	autoRepair.IsChecked(g_autoRepair);
+	autoRepair.Click([](const auto& sender, const auto&) {
+		g_autoRepair = sender.template as<ToggleMenuFlyoutItem>().IsChecked();
+		for (const auto& [id, session] : g_audioPlaybackConnections)
+			if (session->repair)
+				session->repair->automatic(g_autoRepair);
+	});
+
 	MenuFlyoutSubItem reconnectItem;
 	reconnectItem.Text(_(L"Reconnect audio"));
 
@@ -300,12 +325,16 @@ void SetupMenu()
 	restartItem.Click([](const auto&, const auto&) { PostMessageW(g_hWnd, WM_RESTARTBLUETOOTH, 0, 0); });
 
 	MenuFlyout menu;
+	menu.Items().Append(repairItem);
+	menu.Items().Append(autoRepair);
 	menu.Items().Append(reconnectItem);
 	menu.Items().Append(restartItem);
 	menu.Items().Append(statusItem);
 	menu.Items().Append(settingsItem);
 	menu.Items().Append(exitItem);
-	menu.Opened([reconnectItem, restartItem](const auto& sender, const auto&) {
+	menu.Opened([repairItem, reconnectItem, restartItem](const auto& sender, const auto&) {
+		auto repairs = repairItem.Items();
+		repairs.Clear();
 		auto devices = reconnectItem.Items();
 		devices.Clear();
 		for (const auto& entry : g_audioPlaybackConnections)
@@ -323,7 +352,20 @@ void SetupMenu()
 				}
 			});
 			devices.Append(item);
+
+			if (session->repair)
+			{
+				MenuFlyoutItem repair;
+				repair.Text(session->device.Name());
+				repair.Click([weak = std::weak_ptr(session)](const auto&, const auto&) {
+					auto current = weak.lock();
+					if (!g_restartingBluetooth && current && IsCurrentSession(current) && current->repair)
+						current->repair->request();
+				});
+				repairs.Append(repair);
+			}
 		}
+		repairItem.IsEnabled(!g_restartingBluetooth && repairs.Size() != 0);
 		reconnectItem.IsEnabled(!g_restartingBluetooth && devices.Size() != 0);
 		restartItem.Text(g_restartingBluetooth ? _(L"Restarting Bluetooth...") : _(L"Restart Bluetooth and reconnect..."));
 		restartItem.IsEnabled(!g_restartingBluetooth && devices.Size() != 0);
@@ -364,6 +406,7 @@ void CloseSession(Session session)
 
 	g_audioPlaybackConnections.erase(session->id);
 	session->stateChanged.revoke();
+	session->repair.reset();
 	if (auto connection = std::exchange(session->connection, nullptr))
 	{
 		try
@@ -384,6 +427,14 @@ void UpdatePlaybackState(Session const& session)
 		if (session->phase != PlaybackPhase::Opened)
 		{
 			session->phase = PlaybackPhase::Opened;
+			if (g_hWnd)
+			{
+				try
+				{
+					session->repair = std::make_unique<AudioRepair::Monitor>(session->id, g_hWnd, WM_AUDIOREPAIR, g_autoRepair);
+				}
+				CATCH_LOG();
+			}
 			SetDeviceStatus(session->device, _(L"Connected"), DevicePickerDisplayStatusOptions::ShowDisconnectButton);
 		}
 	}
